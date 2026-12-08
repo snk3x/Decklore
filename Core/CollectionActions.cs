@@ -63,15 +63,98 @@ public static class DeckList
     {
         static string Q(string s) => "\"" + (s ?? "").Replace("\"", "\"\"") + "\"";
         static string N(double v) => v > 0 ? v.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) : "";
-        var sb = new StringBuilder("Name,Set,Number,Type,Owned,Loaner,In deck,Price each (USD),Value owned (USD),Price source,Price date\r\n");
+        var sb = new StringBuilder("Name,Set,Number,Type,Owned,Loaner,In deck,Price each (USD),Value owned (USD),Price source,Price date,Set code\r\n");
         foreach (var e in lib.Entries.Values.Where(e => e.Owned > 0 || e.InDeck > 0 || e.Loaned > 0).OrderBy(e => e.Card.Name))
         {
             var c = e.Card;
             sb.Append(string.Join(",", Q(c.Name), Q(c.SetName), Q(c.Number), Q(c.TypeLine), e.Owned, e.Loaned, e.InDeck,
-                                  N(c.PriceUsd), N(c.PriceUsd * e.Owned), Q(c.PriceSource), Q(c.PriceUpdated?.ToString("d") ?? "")));
+                                  N(c.PriceUsd), N(c.PriceUsd * e.Owned), Q(c.PriceSource), Q(c.PriceUpdated?.ToString("d") ?? ""), Q(c.SetCode)));
             sb.Append("\r\n");
         }
         return sb.ToString();
+    }
+}
+
+/// <summary>One card read from an imported collection file.</summary>
+public record ImportRow(string Name, string SetCode, string Number, int Owned, int Loaned, int InDeck);
+
+/// <summary>
+/// Reads a card list back into a collection: the app's own "Share as CSV" file, another CSV with a Name column,
+/// or a plain text list like "4 Lightning Bolt" (the count is taken as owned).
+/// </summary>
+public static class CollectionImport
+{
+    static readonly string[] NameCols = { "name", "card name", "card" };
+    static readonly string[] OwnedCols = { "owned", "quantity", "qty", "count", "have" };
+    static readonly string[] LoanerCols = { "loaner", "loaners", "loaned" };
+    static readonly string[] InDeckCols = { "in deck", "indeck" };
+    static readonly string[] NumberCols = { "number", "collector number", "card number" };
+    static readonly string[] SetCodeCols = { "set code", "setcode" };
+
+    public static List<ImportRow> Parse(string text)
+    {
+        text = (text ?? "").TrimStart('﻿');
+        var rows = CsvRows(text);
+        var header = rows.FirstOrDefault(r => r.Any(f => f.Trim().Length > 0));
+        int nameCol = header == null ? -1 : Col(header, NameCols);
+        if (nameCol < 0)
+            return DeckList.Parse(text).Select(l => new ImportRow(l.name, null, l.number, l.qty, 0, 0)).ToList();
+
+        int owned = Col(header, OwnedCols), loaner = Col(header, LoanerCols), inDeck = Col(header, InDeckCols);
+        int number = Col(header, NumberCols), setCode = Col(header, SetCodeCols);
+        var list = new List<ImportRow>();
+        foreach (var r in rows.SkipWhile(r => r != header).Skip(1))
+        {
+            string name = Field(r, nameCol);
+            if (name.Length < 2) continue;
+            // No count columns, or every count left blank (not 0), means one copy owned.
+            bool noCounts = Field(r, owned) == "" && Field(r, loaner) == "" && Field(r, inDeck) == "";
+            int o = noCounts ? 1 : Int(Field(r, owned));
+            int l = Int(Field(r, loaner)), d = Int(Field(r, inDeck));
+            if (o == 0 && l == 0 && d == 0) continue;
+            list.Add(new ImportRow(name, NullIfEmpty(Field(r, setCode)), NullIfEmpty(Field(r, number)), o, l, d));
+        }
+        return list;
+    }
+
+    static int Col(List<string> header, string[] names) =>
+        header.FindIndex(h => names.Contains(h.Trim().ToLowerInvariant()));
+
+    static string Field(List<string> r, int i) => i >= 0 && i < r.Count ? r[i].Trim() : "";
+
+    static int Int(string s) =>
+        int.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int n) && n > 0 ? n : 0;
+
+    static string NullIfEmpty(string s) => string.IsNullOrWhiteSpace(s) ? null : s;
+
+    /// <summary>Splits CSV text into rows of fields, handling quotes, doubled quotes and line breaks inside quotes.</summary>
+    static List<List<string>> CsvRows(string text)
+    {
+        var rows = new List<List<string>>();
+        var row = new List<string>();
+        var field = new StringBuilder();
+        bool quoted = false;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char ch = text[i];
+            if (quoted)
+            {
+                if (ch == '"' && i + 1 < text.Length && text[i + 1] == '"') { field.Append('"'); i++; }
+                else if (ch == '"') quoted = false;
+                else field.Append(ch);
+            }
+            else if (ch == '"') quoted = true;
+            else if (ch == ',') { row.Add(field.ToString()); field.Clear(); }
+            else if (ch == '\n' || ch == '\r')
+            {
+                if (ch == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
+                row.Add(field.ToString()); field.Clear();
+                rows.Add(row); row = new List<string>();
+            }
+            else field.Append(ch);
+        }
+        if (field.Length > 0 || row.Count > 0) { row.Add(field.ToString()); rows.Add(row); }
+        return rows;
     }
 }
 

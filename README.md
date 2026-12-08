@@ -79,7 +79,8 @@ Every card shows its market price in US dollars:
 - **Scan cards** shows the value of each card you scan, plus a running total for the session.
 - **Collection** has Price each and Value owned columns, with the collection total at the top. Click a column header to sort, for example by value.
 - **Deck** shows the total value of the deck.
-- **Refresh prices** fetches current prices for every card in the collection. **Export to CSV** saves the collection with values for Excel.
+- **Refresh prices** fetches current prices for every card in the collection. **Export to CSV** saves the collection with values for Excel (on Android, **Share as CSV**).
+- **Import list** (Android, Collection tab) reads a card list from a file or the clipboard: a CSV from Share as CSV or Export to CSV, any CSV with a Name column, or a plain list like `4 Lightning Bolt`. Choose **Add to what I have** to add the counts to your collection, or **Use the counts in the list** to set each listed card's owned, loaner and in-deck counts to the file's. Undo on the Deck tab puts the collection back.
 
 | Game | Price source |
 |---|---|

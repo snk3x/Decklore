@@ -58,6 +58,7 @@ public class CollectionPage : ContentPage
 				_show,
 				_summary,
 				Ui.Row(Ui.Secondary("Refresh prices", RefreshPrices), Ui.Secondary("Share as CSV", ShareCsv)),
+				Ui.Secondary("Import list", ImportList),
 			}
 		};
 		var grid = new Grid { RowDefinitions = { new(GridLength.Auto), new(GridLength.Star) } };
@@ -172,5 +173,87 @@ public class CollectionPage : ContentPage
 		string path = Path.Combine(FileSystem.CacheDirectory, $"{GameInfo.Short(AppState.Game)} collection.csv");
 		File.WriteAllText(path, DeckList.Csv(AppState.Lib), new System.Text.UTF8Encoding(true));
 		await Share.Default.RequestAsync(new ShareFileRequest { Title = "Collection", File = new ShareFile(path, "text/csv") });
+	}
+
+	bool _importing;
+
+	/// <summary>Adds cards from a CSV (like the one Share as CSV makes) or a plain text list, from a file or the clipboard.</summary>
+	async Task ImportList()
+	{
+		if (_importing) return;
+		string source = await DisplayActionSheetAsync("Import a card list", "Cancel", null, "Open a file", "Paste from clipboard");
+		string text;
+		try
+		{
+			if (source == "Open a file")
+			{
+				// Drive, Files and email label CSV files differently, so accept the common types.
+				var types = new FilePickerFileType(new Dictionary<DevicePlatform, IEnumerable<string>>
+				{
+					[DevicePlatform.Android] = new[] { "text/csv", "text/comma-separated-values", "text/plain", "application/csv",
+					                                   "application/vnd.ms-excel", "application/octet-stream" },
+				});
+				var picked = await FilePicker.Default.PickAsync(new PickOptions { PickerTitle = "Pick a CSV or text card list", FileTypes = types });
+				if (picked == null) return;
+				using var stream = await picked.OpenReadAsync();
+				using var reader = new StreamReader(stream);
+				text = await reader.ReadToEndAsync();
+			}
+			else if (source == "Paste from clipboard") text = await Clipboard.Default.GetTextAsync();
+			else return;
+		}
+		catch (Exception ex) { await DisplayAlertAsync("Import list", "Couldn't read that: " + ex.Message, "OK"); return; }
+
+		var rows = CollectionImport.Parse(text);
+		if (rows.Count == 0)
+		{
+			await DisplayAlertAsync("Import list", "No cards found. Use a CSV from Share as CSV (or any CSV with a Name column), " +
+			                                       "or a list with one card per line, like \"4 Lightning Bolt\".", "OK");
+			return;
+		}
+
+		int copies = rows.Sum(r => r.Owned + r.Loaned);
+		string mode = await DisplayActionSheetAsync(
+			$"Found {rows.Count} cards ({copies} copies) for {GameInfo.Short(AppState.Game)}. How should they go in?", "Cancel", null,
+			"Add to what I have", "Use the counts in the list");
+		if (mode is not ("Add to what I have" or "Use the counts in the list")) return;
+		bool add = mode == "Add to what I have";
+		if (add) rows = rows.Where(r => r.Owned + r.Loaned > 0).ToList(); // deck-only rows have nothing to add
+
+		_importing = true;
+		var missing = new List<string>();
+		int done = 0;
+		try
+		{
+			AppState.SnapshotDeck();
+			var reset = new HashSet<LibraryEntry>();
+			foreach (var r in rows)
+			{
+				_summary.Text = $"Importing ({++done} of {rows.Count})...";
+				var hint = r.SetCode == null && r.Number == null ? null : new PrintHint { SetCode = r.SetCode, Number = r.Number };
+				Card c;
+				try { c = await AppState.Source.FindAsync(r.Name, hint); }
+				catch { c = null; }
+				if (c == null) { missing.Add(r.Name); continue; }
+				var e = AppState.Lib.Add(c, 0, 0);
+				// "Use the counts" replaces a card's counts once, then adds up repeats of the same card in the list.
+				if (!add && reset.Add(e)) { e.Owned = 0; e.Loaned = 0; e.InDeck = 0; }
+				e.Owned += r.Owned;
+				e.Loaned += r.Loaned;
+				if (!add) e.InDeck += r.InDeck; // adding to what you have leaves the current deck alone
+			}
+			AppState.NotifyChanged();
+			int found = rows.Count - missing.Count;
+			await DisplayAlertAsync("Import list", $"Imported {found} of {rows.Count} cards." +
+			                                       (missing.Count > 0 ? $"\n\nNot found: {string.Join(", ", missing.Take(30))}" +
+			                                                            (missing.Count > 30 ? $" and {missing.Count - 30} more" : "") : "") +
+			                                       "\n\nUndo on the Deck tab puts your collection back.", "OK");
+		}
+		catch (Exception ex)
+		{
+			AppState.NotifyChanged();
+			await DisplayAlertAsync("Import list", AppState.FriendlyError(ex), "OK");
+		}
+		finally { _importing = false; }
 	}
 }
